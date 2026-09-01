@@ -114,6 +114,7 @@ function getHomeworkSheets() {
   return {
     ok: true,
     action: "getHomeworkSheets",
+    sheets: availableHomeworkSheetNames,
     availableHomeworkSheetNames,
     defaultHomeworkSheetNames: defaultHomeworkSheetNames(availableHomeworkSheetNames)
   };
