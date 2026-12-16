@@ -21,7 +21,51 @@ const DEFAULT_PERIODS=[{id:"p1",label:"第一節",start:"08:40",end:"09:20",coun
 const CLASS_ID_PATTERN=/^[A-Za-z0-9_-]+$/,REMOTE_DEBOUNCE_MS=450,SHEET_CACHE_MS=300000;
 const els={appRoot:id("appRoot"),classEntry:id("classEntry"),classForm:id("classForm"),classInput:id("classInput"),classError:id("classError"),syncText:id("syncText"),appMessage:id("appMessage"),dailyReminderBar:id("dailyReminderBar"),board:id("board"),okCount:id("okCount"),calmCount:id("calmCount"),calmAll:id("calmAll"),refreshSheet:id("refreshSheet"),clearManualTop:id("clearManualTop"),fontMinus:id("fontMinus"),fontPlus:id("fontPlus"),fullScreen:id("fullScreen"),openSettings:id("openSettings"),timeNow:id("timeNow"),dateNow:id("dateNow"),periodNow:id("periodNow"),weeklyList:id("weeklyList"),dailyList:id("dailyList"),noticeBox:id("noticeBox"),settingsDialog:id("settingsDialog"),settingsTabs:id("settingsTabs"),scriptUrl:id("scriptUrl"),sheetUrl:id("sheetUrl"),studentCount:id("studentCount"),classIdView:id("classIdView"),reminderFontSize:id("reminderFontSize"),tabletEnabled:id("tabletEnabled"),tabletDisableOnCalm:id("tabletDisableOnCalm"),syncNow:id("syncNow"),importStudentsText:id("importStudentsText"),importStudents:id("importStudents"),switchClass:id("switchClass"),deleteClass:id("deleteClass"),clearManual:id("clearManual"),periodEditor:id("periodEditor"),addPeriod:id("addPeriod"),dayTabs:id("dayTabs"),noticeEditor:id("noticeEditor"),countdownEnabled:id("countdownEnabled"),countdownShowOverlay:id("countdownShowOverlay"),countdownPlaySound:id("countdownPlaySound"),countdownSeconds:id("countdownSeconds"),customCountdownSeconds:id("customCountdownSeconds"),countdownStateText:id("countdownStateText"),dailyReminderEnabled:id("dailyReminderEnabled"),dailyReminderText:id("dailyReminderText"),clearDailyReminder:id("clearDailyReminder"),studentEditor:id("studentEditor"),settingsState:id("settingsState"),saveSettings:id("saveSettings"),missingDialog:id("missingDialog"),missingTitle:id("missingTitle"),missingList:id("missingList"),correctionsList:id("correctionsList"),incompleteList:id("incompleteList"),countdownOverlay:id("countdownOverlay"),countdownLabel:id("countdownLabel"),countdownNumber:id("countdownNumber"),dismissCountdown:id("dismissCountdown")};
 let classId="",classRef=null,remoteReady=false,remoteSaveTimer=0,editingDay=1,activeSettingsPanel="data",activeCountdownRunId="",suppressedCountdownPeriodKey="",lastSheetFetchAt=0,appStarted=false,clockTimer=0,lastCountdownError="",state=createDefaultState(),audioUnlocked=false,lastBeepSecond=-1,isDeletingClass=false,availableHomeworkSheetNames=[],suggestedHomeworkSheetNames=[],homeworkSourceStatus=null,homeworkSheetsLoadState="idle",homeworkSheetsLoadMessage="請先輸入 Apps Script 網址。",lastHomeworkSheetsUrl="",homeworkSheetsRequestId=0;
-init();
+// Isolated reviewer mode is opt-in and can only be used with test114.
+const reviewSession = /^#review=([A-Za-z0-9_-]{43})$/.exec(location.hash)?.[1];
+if (new URLSearchParams(location.search).get("class")==="test114" && reviewSession) startReviewerBoard(reviewSession);
+else init();
+
+function startReviewerBoard(session) {
+  classId="test114";
+  state=createDefaultState();
+  state.studentsFromSheet=[];
+  state.countdown.enabled=false;
+  els.classEntry.hidden=true;
+  els.appRoot.hidden=false;
+  [els.calmAll,els.clearManualTop,els.openSettings].forEach(button=>{button.hidden=true;button.style.display="none";});
+  els.refreshSheet.textContent="更新作業狀態";
+  els.fullScreen.addEventListener("click",()=>document.fullscreenElement?document.exitFullscreen?.():document.documentElement.requestFullscreen?.());
+  els.board.addEventListener("click",event=>{if(!event.target.closest("[data-work]"))event.stopImmediatePropagation();},true);
+  const close=els.missingDialog.querySelector("form");
+  if(!close){els.missingDialog.querySelector("button")?.addEventListener("click",()=>els.missingDialog.close());}
+  startClock();
+  let pending=false,last="";
+  async function update() {
+    if(pending)return;
+    pending=true;
+    try {
+      const base=new URL("https://script.google.com/macros/s/AKfycbygDwy95le0gtSd5oGEfaUxooHiz-nx7QqI8NLgTpxqNnL5K2Z0KbwJYVQMpxW0BHw/exec");
+      base.search=new URLSearchParams({action:"getStatus",session,t:String(Date.now())}).toString();
+      const response=await fetch(base,{cache:"no-store",credentials:"omit",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(10000)});
+      if(!response.ok)throw Error("HTTP");
+      const data=await response.json();
+      if(data.ok!==true||!Array.isArray(data.students)||data.students.length!==28)throw Error("Invalid");
+      if(data.updatedAt && data.updatedAt!==last || !state.studentsFromSheet.length){
+        state.studentsFromSheet=data.students.map(normalizeSheetStudent);
+        renderBoard();
+        last=data.updatedAt || "";
+      }
+      renderSyncText(last?"test114 評審試用｜已連動示範批改":"test114 評審試用｜等待本次示範批改");
+    } catch {renderSyncText("test114 評審試用｜暫未同步，請按更新作業狀態");}
+    finally {pending=false;}
+  }
+  els.refreshSheet.addEventListener("click",update);
+  renderSyncText("test114 評審試用｜讀取中");
+  void update();
+  setInterval(()=>{if(!document.hidden)void update();},5000);
+  document.addEventListener("visibilitychange",()=>{if(!document.hidden)void update();});
+}
 function id(v){return document.getElementById(v)}
 function init(){ensureHomeworkSettingsUi();updateHomeworkSettingsNote();els.homeworkSource.addEventListener("change",()=>{const inputs=[...els.homeworkSheetOptions.querySelectorAll('input[type="checkbox"]')];if(inputs.length)state.settings.homeworkSheetNames=inputs.filter(input=>input.checked).map(input=>input.value);if(els.homeworkSource.value!=="classroomOS")fetchHomeworkSheetNames({force:false})});els.scriptUrl.addEventListener("blur",()=>fetchHomeworkSheetNames({force:false}));els.scriptUrl.addEventListener("keydown",event=>{if(event.key!=="Enter")return;event.preventDefault();fetchHomeworkSheetNames({force:true})});els.reloadHomeworkSheets.addEventListener("click",()=>fetchHomeworkSheetNames({force:true}));bindBaseEvents();const initial=readClassIdFromUrl();if(initial){enterClass(initial,{updateUrl:false});return}showClassEntry()}
 function ensureHomeworkSettingsUi(){const dataPanel=document.querySelector('[data-panel="data"]'),grid=dataPanel?.querySelector(".form-grid"),actions=dataPanel?.querySelector(".actions");if(!grid||!actions)return;const sourceLabel=document.createElement("label");sourceLabel.innerHTML='作業資料來源<select id="homeworkSource"><option value="classroomOS">Classroom OS</option><option value="spreadsheet">試算表</option><option value="combined">Classroom OS + 試算表</option></select>';grid.appendChild(sourceLabel);const picker=document.createElement("div");picker.className="homework-sheet-picker";picker.id="homeworkSheetPicker";picker.hidden=true;picker.innerHTML='<div class="homework-sheet-header"><p class="notice-section-title">選擇作業工作表</p><button type="button" class="secondary" id="reloadHomeworkSheets">重新取得工作表</button></div><div class="homework-sheet-options" id="homeworkSheetOptions"></div><p class="sync-state" id="homeworkSourceState">請先輸入 Apps Script 網址。</p>';actions.insertAdjacentElement("beforebegin",picker);els.homeworkSource=id("homeworkSource");els.homeworkSheetPicker=id("homeworkSheetPicker");els.homeworkSheetOptions=id("homeworkSheetOptions");els.homeworkSourceState=id("homeworkSourceState");els.reloadHomeworkSheets=id("reloadHomeworkSheets")}
